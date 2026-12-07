@@ -203,6 +203,8 @@ class MenuCatalogEditorTest {
             categoriesState.value = categoriesState.value.filterNot { it.id in set }
         }
 
+        override suspend fun setAvailability(id: String, available: Boolean) = Unit
+
         override suspend fun deleteItemsByIds(ids: List<String>) {
             val set = ids.toSet()
             itemsState.value = itemsState.value.filterNot { it.id in set }

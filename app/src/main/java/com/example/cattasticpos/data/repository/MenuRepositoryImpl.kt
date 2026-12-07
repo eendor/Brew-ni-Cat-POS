@@ -1,5 +1,8 @@
 package com.example.cattasticpos.data.repository
 
+import androidx.room.withTransaction
+import com.example.cattasticpos.data.local.PosDatabase
+import com.example.cattasticpos.data.local.record
 import com.example.cattasticpos.data.local.dao.MenuDao
 import com.example.cattasticpos.data.local.entity.CategoryEntity
 import com.example.cattasticpos.data.local.entity.ItemEntity
@@ -14,7 +17,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MenuRepositoryImpl(
-    private val menuDao: MenuDao
+    private val menuDao: MenuDao,
+    private val database: PosDatabase? = null
 ) : MenuRepository {
 
     override fun getCategories(): Flow<List<Category>> {
@@ -58,7 +62,19 @@ class MenuRepositoryImpl(
             isAvailable = item.isAvailable,
             icon = item.icon?.trim()?.takeIf { it.isNotEmpty() }
         )
-        menuDao.insertItems(listOf(entity))
+        val db = database
+        if (db == null) {
+            menuDao.insertItems(listOf(entity))
+        } else {
+            db.withTransaction {
+                val before = menuDao.getItemById(entity.id)
+                menuDao.insertItems(listOf(entity))
+                if (before != null && before.isAvailable != entity.isAvailable) {
+                    db.stockOperationDao().record(entity.id, "availability", fields = JSONObject()
+                        .put("p_available", entity.isAvailable).put("p_expected", before.isAvailable))
+                }
+            }
+        }
     }
 
     override suspend fun deleteItem(itemId: String) {

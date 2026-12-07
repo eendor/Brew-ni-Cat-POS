@@ -31,6 +31,9 @@ interface MenuDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertItems(items: List<ItemEntity>)
 
+    @Query("UPDATE items SET isAvailable = :available WHERE id = :id AND isAvailable != :available")
+    suspend fun setAvailability(id: String, available: Boolean)
+
     @Query("DELETE FROM items WHERE id IN (:ids)")
     suspend fun deleteItemsByIds(ids: List<String>)
 

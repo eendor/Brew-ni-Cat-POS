@@ -137,6 +137,27 @@ fun InventoryScreen(
                 )
             }
 
+            if (uiState.waiting > 0) {
+                Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${uiState.waiting} changes waiting to sync", modifier = Modifier.weight(1f))
+                    TextButton(onClick = viewModel::syncNow) { Text("Sync now") }
+                }
+            }
+            uiState.rejected.firstOrNull()?.let { issue ->
+                Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val name = uiState.inventoryItems.firstOrNull { it.id == issue.itemId }?.itemName
+                        ?: uiState.menuItems.firstOrNull { it.id == issue.itemId }?.name ?: "Shared edit"
+                    Text("$name: ${issue.message}", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { viewModel.dismissIssue(issue.sequence) }) { Text("Dismiss") }
+                }
+            }
+            uiState.editError?.let { message ->
+                Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = viewModel::dismissEditError) { Text("Dismiss") }
+                }
+            }
+
             if (selectedTabIndex == 0) {
                 InventoryStockTab(
                     inventoryItems = uiState.inventoryItems,
@@ -615,7 +636,7 @@ fun EditRawMaterialDialog(
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Item Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unit (e.g. pcs, grams)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = unit, onValueChange = {}, readOnly = true, label = { Text("Unit (e.g. pcs, grams)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = stockStr, onValueChange = { stockStr = it }, label = { Text("Current Stock") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = threshStr, onValueChange = { threshStr = it }, label = { Text("Reorder Threshold") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
             }

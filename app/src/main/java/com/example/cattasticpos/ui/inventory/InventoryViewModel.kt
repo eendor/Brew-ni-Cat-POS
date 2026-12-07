@@ -1,5 +1,8 @@
 package com.example.cattasticpos.ui.inventory
 
+import android.content.Context
+import com.example.cattasticpos.data.local.dao.StockOperationDao
+import com.example.cattasticpos.worker.SyncWorker
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -31,13 +34,24 @@ class InventoryViewModel(
     private val getMenuUseCase: GetMenuUseCase,
     private val restockItemUseCase: RestockItemUseCase,
     private val adjustInventoryUseCase: AdjustInventoryUseCase,
-    private val updateInventoryItemUseCase: UpdateInventoryItemUseCase
+    private val updateInventoryItemUseCase: UpdateInventoryItemUseCase,
+    private val stockOperations: StockOperationDao,
+    private val appContext: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(InventoryUiState())
     val uiState: StateFlow<InventoryUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            stockOperations.waiting().collect { count -> _uiState.update { it.copy(waiting = count) } }
+        }
+        viewModelScope.launch {
+            stockOperations.rejected().collect { rows ->
+                val issues = rows.map { StockIssue(it.sequence, it.itemId, it.problem.orEmpty()) }
+                _uiState.update { it.copy(rejected = issues) }
+            }
+        }
         viewModelScope.launch {
             inventoryRepository.getAllInventory().collect { items ->
                 _uiState.update { it.copy(inventoryItems = items) }
@@ -62,14 +76,33 @@ class InventoryViewModel(
         }
     }
 
-    fun restockItem(itemId: String, amount: Double) {
+    fun syncNow() { SyncWorker.triggerImmediateSync(appContext) }
+
+    fun dismissIssue(sequence: Long) {
+        viewModelScope.launch { stockOperations.dismissRejection(sequence) }
+    }
+
+    fun dismissEditError() { _uiState.update { it.copy(editError = null) } }
+
+    private fun editStock(block: suspend () -> Unit) {
         viewModelScope.launch {
+            try {
+                block()
+                syncNow()
+            } catch (error: IllegalArgumentException) {
+                _uiState.update { it.copy(editError = error.message ?: "Review the amounts and try again.") }
+            }
+        }
+    }
+
+    fun restockItem(itemId: String, amount: Double) {
+        editStock {
             restockItemUseCase(itemId, amount)
         }
     }
 
     fun reduceItem(itemId: String, amount: Double) {
-        viewModelScope.launch {
+        editStock {
             adjustInventoryUseCase(itemId, amount)
         }
     }
@@ -81,8 +114,9 @@ class InventoryViewModel(
         currentStock: Double,
         reorderThreshold: Double
     ) {
-        viewModelScope.launch {
-            updateInventoryItemUseCase(itemId, itemName, unit, currentStock, reorderThreshold)
+        val observed = _uiState.value.editingInventoryItem?.takeIf { it.id == itemId } ?: return
+        editStock {
+            updateInventoryItemUseCase(itemId, itemName, unit, currentStock, reorderThreshold, observed.currentStock)
             _uiState.update { it.copy(editingInventoryItem = null) }
         }
     }
@@ -92,7 +126,7 @@ class InventoryViewModel(
     }
 
     fun addNewRawMaterial(name: String, unit: String, startingStock: Double, threshold: Double) {
-        viewModelScope.launch {
+        editStock {
             val newItem = InventoryItem(
                 id = "inv_${UUID.randomUUID()}",
                 itemName = name,
@@ -120,7 +154,7 @@ class InventoryViewModel(
         val menuItemId = state.selectedMenuItemId ?: return
         val variantName = state.selectedVariantName
         
-        viewModelScope.launch {
+        editStock {
             val mapping = RecipeMapping(
                 id = "r_${UUID.randomUUID()}",
                 menuItemId = menuItemId,
@@ -133,16 +167,13 @@ class InventoryViewModel(
     }
 
     fun removeMapping(mapping: RecipeMapping) {
-        viewModelScope.launch {
+        editStock {
             recipeRepository.deleteMapping(mapping)
         }
     }
 
     fun deleteInventoryItem(itemId: String) {
-        viewModelScope.launch {
-            recipeRepository.deleteMappingsForInventory(itemId)
-            inventoryRepository.deleteInventoryItem(itemId)
-        }
+        editStock { inventoryRepository.deleteInventoryItem(itemId) }
     }
 
     fun setShowAddRawMaterialDialog(show: Boolean) {
@@ -164,7 +195,9 @@ class InventoryViewModel(
                     application.container.getMenuUseCase,
                     application.container.restockItemUseCase,
                     application.container.adjustInventoryUseCase,
-                    application.container.updateInventoryItemUseCase
+                    application.container.updateInventoryItemUseCase,
+                    application.container.database.stockOperationDao(),
+                    application.applicationContext
                 ) as T
             }
         }

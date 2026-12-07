@@ -92,13 +92,17 @@
       name: name.trim(),
       flavors: flavors.join('|'),
       variants_json: JSON.stringify(normalizeVariants($state.snapshot(variants), flavors, perFlavor)),
-      is_available: item ? item.is_available : true,
       icon: normalizeProductIconKey(icon),
     };
-    let { error: err } = await supabase.from('items').upsert(payload);
+    // An ordinary price/name edit must not restore the availability captured
+    // when the editor opened. Availability is saved separately by the POS/Stock.
+    const write = (fields) => item
+      ? supabase.from('items').update(fields).eq('id', item.id)
+      : supabase.from('items').insert({ ...fields, is_available: true });
+    let { error: err } = await write(payload);
     if (err) {
       const retry = stripIconColumnIfUnsupported(payload, err);
-      if (retry.shouldRetry) ({ error: err } = await supabase.from('items').upsert(retry.fallbackPayload));
+      if (retry.shouldRetry) ({ error: err } = await write(retry.fallbackPayload));
     }
     saving = false;
     if (err) {

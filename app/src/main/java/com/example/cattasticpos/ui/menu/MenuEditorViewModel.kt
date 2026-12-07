@@ -137,6 +137,7 @@ class MenuEditorViewModel(
         isAvailable: Boolean,
         flavors: List<String>,
         variants: List<Variant>,
+        availabilityEdited: Boolean = true,
         onSuccess: () -> Unit = {}
     ) {
         val trimmedName = name.trim()
@@ -174,7 +175,8 @@ class MenuEditorViewModel(
                 name = trimmedName,
                 flavors = cleanFlavors,
                 variants = cleanVariants,
-                isAvailable = isAvailable,
+                isAvailable = if (availabilityEdited) isAvailable else
+                    _uiState.value.items.firstOrNull { it.id == existingId }?.isAvailable ?: isAvailable,
                 icon = sanitizedIcon
             )
             menuRepository.upsertItem(updatedItem)

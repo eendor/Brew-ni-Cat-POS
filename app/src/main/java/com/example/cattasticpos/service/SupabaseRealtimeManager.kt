@@ -9,6 +9,7 @@ import com.example.cattasticpos.worker.SyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -24,6 +25,8 @@ import androidx.room.withTransaction
 class SupabaseRealtimeManager(private val context: Context) {
 
     companion object {
+        private const val SHARED_TOPIC = "realtime:public:shared_stock"
+        private val SHARED_TABLES = setOf("inventory", "items", "recipe_mappings")
         private const val TAG = "RealtimeManager"
     }
 
@@ -36,6 +39,7 @@ class SupabaseRealtimeManager(private val context: Context) {
     private var webSocket: WebSocket? = null
     private var isClosed = false
     private var refCount = 1
+    private var catalogRefresh: Job? = null
 
     fun start() {
         isClosed = false
@@ -113,7 +117,7 @@ class SupabaseRealtimeManager(private val context: Context) {
             val app = context.applicationContext as CattasticPosApp
             var lastToken: String? = null
             while (!isClosed) {
-                delay(30000)
+                delay(20000)
                 try {
                     val ref = refCount++
                     val heartbeat = JSONObject().apply {
@@ -131,7 +135,7 @@ class SupabaseRealtimeManager(private val context: Context) {
                     // the server when that token expires, and its events stop until a reconnect.
                     if (token != null && token != lastToken) {
                         lastToken = token
-                        for (topic in listOf("realtime:public:orders", "realtime:public:online_orders")) {
+                        for (topic in listOf("realtime:public:orders", "realtime:public:online_orders", SHARED_TOPIC)) {
                             val tokenMessage = JSONObject().apply {
                                 put("topic", topic)
                                 put("event", "access_token")
@@ -176,6 +180,19 @@ class SupabaseRealtimeManager(private val context: Context) {
             webSocket.send(joinMessage.toString())
             Log.i(TAG, "Sent join channel message.")
             joinOnlineOrders(webSocket, accessToken)
+            val catalog = JSONObject().apply {
+                put("topic", SHARED_TOPIC)
+                put("event", "phx_join")
+                put("ref", (refCount++).toString())
+                put("payload", JSONObject().apply {
+                    put("access_token", accessToken)
+                    put("config", JSONObject().put("postgres_changes", JSONArray().apply {
+                        for (table in SHARED_TABLES) put(JSONObject()
+                            .put("event", "*").put("schema", "public").put("table", table))
+                    }))
+                })
+            }
+            webSocket.send(catalog.toString())
         } catch (e: Exception) {
             Log.e(TAG, "Failed to join realtime channel", e)
         }
@@ -214,6 +231,15 @@ class SupabaseRealtimeManager(private val context: Context) {
         }
     }
 
+    @Synchronized
+    private fun refreshCatalogSoon() {
+        if (isClosed || catalogRefresh?.isActive == true) return
+        catalogRefresh = scope.launch {
+            delay(900)
+            SyncWorker.refreshSharedCatalog(context.applicationContext)
+        }
+    }
+
     private fun handleMessage(text: String) {
         scope.launch {
             try {
@@ -228,10 +254,17 @@ class SupabaseRealtimeManager(private val context: Context) {
                     webSocket?.close(1000, "Rejoin channels")
                     return@launch
                 }
+                if (json.optString("topic") == SHARED_TOPIC && event == "phx_reply" &&
+                    json.optJSONObject("payload")?.optString("status") == "ok"
+                ) refreshCatalogSoon()
                 if (event != "postgres_changes") return@launch
 
                 val payload = json.optJSONObject("payload") ?: return@launch
                 val data = payload.optJSONObject("data") ?: return@launch
+                if (data.optString("table") in SHARED_TABLES) {
+                    refreshCatalogSoon()
+                    return@launch
+                }
                 if (data.optString("table") == "online_orders") {
                     OnlineOrderEvents.notifyChanged()
                     return@launch

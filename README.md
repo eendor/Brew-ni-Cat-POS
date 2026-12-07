@@ -146,6 +146,8 @@ None of them restock on a remote void. The device that performed the void restoc
 
 A row marked `PENDING` locally is never overwritten by a download — it carries a change that hasn't reached the cloud yet, and the upload phase publishes local truth instead. Voids are the exception: they are monotonic, so a remote void always sticks.
 
+**Shared stock (build 10154 onward).** Changes to quantities, recipes and sold-out status are written to Room with a stable operation ID. The worker sends explicit changes to Supabase instead of uploading the whole inventory and recipe list. Realtime inventory, item and recipe notifications trigger a download, not another upload. A conflicting count stays visible under Inventory & Recipes for review. The [shared-stock cutover](https://github.com/eendor/Brew-ni-Cat-Inventory/blob/main/docs/shared-stock-cutover.md) is required before quantity operations are enabled on the server.
+
 **Cloud tables:** `orders`, `order_items`, `categories`, `items`, `inventory`, `recipe_mappings`, `expenses`, `app_release`.
 
 **Background jobs:**
@@ -163,7 +165,7 @@ A row marked `PENDING` locally is never overwritten by a download — it carries
 There is no Play Store listing. Distribution is one GitHub release asset plus a pointer row in Supabase.
 
 ```
-build release APK  →  clobber the 1.1.0 release asset  →  insert an app_release row
+build release APK  →  upload and verify the 1.1.0 asset  →  insert an app_release row
                                                               ↓
                           tablet checks on launch, downloads, opens the installer
 ```
@@ -173,7 +175,7 @@ build release APK  →  clobber the 1.1.0 release asset  →  insert an app_rele
 Three rules keep this working:
 
 1. **Every build must carry the same signature.** `app/keystore/release.jks` is committed on purpose — relying on a per-machine debug key broke in-place updates once already. Debug and release are both pinned to it.
-2. **`versionName` stays `1.1.0`; `versionCode` increments.** The tag and asset URL never change; the asset is clobbered in place.
+2. **`versionName` stays `1.1.0`; `versionCode` increments.** The tag stays the same. The updater reads the exact APK URL and checksum from the release record. Build 10154 has a versioned asset so its checksum stays paired with that build and 10153 remains available for verification.
 3. **Never sideload a build numbered above what's published.** Android hard-blocks downgrades (`INSTALL_FAILED_VERSION_DOWNGRADE`), and with `allowBackup="false"` the only recovery is uninstall — which wipes the entire local database.
 
 > The `mandatory` column on `app_release` is **currently ignored** — `AppUpdateGate` never reads it. Updates are automatic regardless; the flag would need wiring up before it means anything.

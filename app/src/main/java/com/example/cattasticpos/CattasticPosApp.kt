@@ -172,7 +172,7 @@ class AppContainerImpl(
     }
 
     override val menuRepository: MenuRepository by lazy {
-        MenuRepositoryImpl(database.menuDao())
+        MenuRepositoryImpl(database.menuDao(), database)
     }
 
     override val orderRepository: OrderRepository by lazy {
@@ -196,11 +196,11 @@ class AppContainerImpl(
     }
 
     override val inventoryRepository: InventoryRepository by lazy {
-        InventoryRepositoryImpl(database.inventoryDao())
+        InventoryRepositoryImpl(database)
     }
 
     override val recipeRepository: RecipeRepository by lazy {
-        RecipeRepositoryImpl(database.recipeDao())
+        RecipeRepositoryImpl(database.recipeDao(), database)
     }
 
     override val appConfigRepository: AppConfigRepository by lazy {

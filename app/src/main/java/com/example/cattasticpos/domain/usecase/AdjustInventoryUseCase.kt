@@ -6,9 +6,9 @@ class AdjustInventoryUseCase(
     private val inventoryRepository: InventoryRepository
 ) {
     suspend operator fun invoke(itemId: String, reduceAmount: Double) {
-        if (reduceAmount <= 0) return
-        val item = inventoryRepository.getInventoryItemById(itemId) ?: return
-        val newStock = (item.currentStock - reduceAmount).coerceAtLeast(0.0)
-        inventoryRepository.updateInventoryItem(item.copy(currentStock = newStock))
+        if (!reduceAmount.isFinite() || reduceAmount <= 0) return
+        // This is a removal, not a count. Record the quantity taken rather than
+        // replacing a balance that may already include a different terminal's sale.
+        inventoryRepository.decrementStock(itemId, reduceAmount)
     }
 }

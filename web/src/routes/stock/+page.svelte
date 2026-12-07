@@ -42,7 +42,18 @@
     saving = true;
     error = '';
     try {
-      await run(supabase.from('inventory').update({ current_stock: after }).eq('id', adjusting.id));
+      // Compare the number we showed in the dialog. A sale or a count from
+      // another device must not be overwritten by this absolute PATCH.
+      const changed = await run(
+        supabase.from('inventory').update({ current_stock: after })
+          .eq('id', adjusting.id).eq('current_stock', adjusting.current_stock).select('current_stock')
+      );
+      if (changed?.length !== 1) {
+        await fetchInventory();
+        const current = db.inventory.find((item) => item.id === adjusting.id);
+        if (current) adjusting = current;
+        throw new Error(current ? 'Stock changed. Review the new amount and try again' : 'This ingredient was removed');
+      }
       await fetchInventory();
       notify(`${adjusting.item_name} is now ${amount(after)} ${adjusting.unit}.`);
       open = false;

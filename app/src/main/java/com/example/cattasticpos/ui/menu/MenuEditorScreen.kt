@@ -329,6 +329,7 @@ fun MenuEditorScreen(
                     isAvailable = isAvailable,
                     flavors = flavors,
                     variants = variants,
+                    availabilityEdited = editingItem?.isAvailable != isAvailable,
                     onSuccess = { showProductDialog = false }
                 )
             }

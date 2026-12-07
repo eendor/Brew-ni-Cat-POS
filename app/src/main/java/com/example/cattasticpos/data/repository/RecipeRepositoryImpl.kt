@@ -1,5 +1,8 @@
 package com.example.cattasticpos.data.repository
 
+import androidx.room.withTransaction
+import com.example.cattasticpos.data.local.PosDatabase
+import com.example.cattasticpos.data.local.record
 import com.example.cattasticpos.data.local.dao.RecipeDao
 import com.example.cattasticpos.data.local.entity.RecipeMappingEntity
 import com.example.cattasticpos.domain.model.RecipeMapping
@@ -7,9 +10,11 @@ import com.example.cattasticpos.domain.repository.RecipeRepository
 import com.example.cattasticpos.domain.usecase.RecipeDeductionResolver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 class RecipeRepositoryImpl(
-    private val recipeDao: RecipeDao
+    private val recipeDao: RecipeDao,
+    private val database: PosDatabase
 ) : RecipeRepository {
 
     private fun RecipeMappingEntity.toDomain(): RecipeMapping {
@@ -57,16 +62,28 @@ class RecipeRepositoryImpl(
         return RecipeDeductionResolver.resolve(mappings, sizeVariantName, flavor)
     }
 
-    override suspend fun insertMapping(mapping: RecipeMapping) {
-        recipeDao.insertMapping(mapping.toEntity())
-    }
+    override suspend fun insertMapping(mapping: RecipeMapping) = insertMappings(listOf(mapping))
 
     override suspend fun insertMappings(mappings: List<RecipeMapping>) {
-        recipeDao.insertMappings(mappings.map { it.toEntity() })
+        if (mappings.isEmpty()) return
+        database.withTransaction {
+            recipeDao.insertMappings(mappings.map { it.toEntity() })
+            for (mapping in mappings) record("create", mapping)
+        }
     }
 
     override suspend fun deleteMapping(mapping: RecipeMapping) {
-        recipeDao.deleteMapping(mapping.toEntity())
+        database.withTransaction {
+            recipeDao.deleteMapping(mapping.toEntity())
+            record("delete", mapping)
+        }
+    }
+
+    private suspend fun record(action: String, mapping: RecipeMapping) {
+        database.stockOperationDao().record(mapping.menuItemId, "recipe", fields = JSONObject()
+            .put("p_action", action).put("p_mapping_id", mapping.id)
+            .put("p_target", mapping.variantName ?: JSONObject.NULL)
+            .put("p_ingredient_id", mapping.inventoryItemId).put("p_qty", mapping.deductionQuantity))
     }
 
     override suspend fun deleteMappingsForInventory(inventoryItemId: String) {

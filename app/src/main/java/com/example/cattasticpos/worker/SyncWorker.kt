@@ -1,5 +1,6 @@
 package com.example.cattasticpos.worker
 
+import androidx.room.withTransaction
 import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
@@ -23,6 +24,7 @@ class SyncWorker(
 
     companion object {
         const val WORK_NAME = "cattastic_sync_worker"
+        private const val SHARED_REFRESH = "shared_catalog_refresh"
         private const val TAG = "SyncWorker"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
@@ -61,6 +63,15 @@ class SyncWorker(
                 "immediate_sync_upload",
                 androidx.work.ExistingWorkPolicy.REPLACE,
                 request
+            )
+        }
+
+        fun refreshSharedCatalog(context: Context) {
+            val request = androidx.work.OneTimeWorkRequestBuilder<SyncWorker>()
+                .setInputData(androidx.work.workDataOf(SHARED_REFRESH to true))
+                .build()
+            androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+                SHARED_REFRESH, androidx.work.ExistingWorkPolicy.KEEP, request
             )
         }
 
@@ -252,6 +263,20 @@ class SyncWorker(
             return Result.success()
         }
 
+        val shared = SharedCatalogSync(client, database, supabaseUrl.trimEnd('/'), supabaseKey, accessToken, deviceId)
+        if (inputData.getBoolean(SHARED_REFRESH, false)) {
+            return try {
+                shared.sync(push = false)
+                Result.success()
+            } catch (error: java.io.IOException) {
+                Log.w(TAG, "Shared catalog refresh failed", error)
+                Result.retry()
+            } catch (error: org.json.JSONException) {
+                Log.w(TAG, "Unexpected shared catalog response", error)
+                Result.failure()
+            }
+        }
+
         try {
             // Sync Catalog: Categories, Items, Inventory, and Recipe Mappings (Two-Way Sync)
             try {
@@ -285,38 +310,6 @@ class SyncWorker(
                     )
                 }
                 val itemsUploaded = upsertCatalog(supabaseUrl, supabaseKey, accessToken, "items", itemsArray)
-
-                // 3. Upload Local Inventory
-                val inventory = database.inventoryDao().getAllInventory().first()
-                val invArray = JSONArray()
-                inventory.forEach { inv ->
-                    invArray.put(
-                        JSONObject().apply {
-                            put("id", inv.id)
-                            put("item_name", inv.itemName)
-                            put("unit", inv.unit)
-                            put("current_stock", inv.currentStock)
-                            put("reorder_threshold", inv.reorderThreshold)
-                        }
-                    )
-                }
-                val inventoryUploaded = upsertCatalog(supabaseUrl, supabaseKey, accessToken, "inventory", invArray)
-
-                // 4. Upload Local Recipe Mappings
-                val recipes = database.recipeDao().getAllMappingsOnce()
-                val recArray = JSONArray()
-                recipes.forEach { rec ->
-                    recArray.put(
-                        JSONObject().apply {
-                            put("id", rec.id)
-                            put("menu_item_id", rec.menuItemId)
-                            put("size_variant_name", rec.variantName ?: JSONObject.NULL)
-                            put("inventory_item_id", rec.inventoryItemId)
-                            put("deduction_quantity", rec.deductionQuantity)
-                        }
-                    )
-                }
-                val recipesUploaded = upsertCatalog(supabaseUrl, supabaseKey, accessToken, "recipe_mappings", recArray)
 
                 // 5. Upload Local Expenses (recorded on cashier terminals)
                 val expenses = database.expenseDao().getAllExpensesOnce()
@@ -419,109 +412,33 @@ class SyncWorker(
                                 )
                                 downloadedIds.add(id)
                             }
-                            if (downloadedList.isNotEmpty()) {
+                            if (downloadedList.isNotEmpty()) database.withTransaction {
                                 val localById = database.menuDao().getItems().first().associateBy { it.id }
-                                val changed = downloadedList.filter { localById[it.id] != it }
-                                if (changed.isNotEmpty()) {
-                                    database.menuDao().insertItems(changed)
+                                val sentById = items.associateBy { it.id }
+                                val pendingAvailability = database.stockOperationDao().hasCatalogWrite("availability")
+                                val changed = downloadedList.mapNotNull { remote ->
+                                    val local = localById[remote.id]
+                                    val sent = sentById[remote.id]
+                                    if (local != null && local != sent) return@mapNotNull null
+                                    val row = if (pendingAvailability && local != null) remote.copy(isAvailable = local.isAvailable) else remote
+                                    row.takeIf { it != local }
                                 }
-                                val toDelete = if (itemsUploaded) {
-                                    localById.keys.filter { it !in downloadedIds }
-                                } else {
-                                    emptyList()
-                                }
-                                if (toDelete.isNotEmpty()) {
-                                    database.menuDao().deleteItemsByIds(toDelete)
-                                }
+                                if (changed.isNotEmpty()) database.menuDao().insertItems(changed)
+                                val toDelete = if (itemsUploaded) localById.values
+                                    .filter { it.id !in downloadedIds && it == sentById[it.id] }.map { it.id } else emptyList()
+                                if (toDelete.isNotEmpty()) database.menuDao().deleteItemsByIds(toDelete)
                             }
                         }
                     }
                 }
 
-                // C. Download & Sync Inventory (Stock)
-                val getInvRequest = Request.Builder()
-                    .url("$supabaseUrl/rest/v1/inventory")
-                    .get()
-                    .header("apikey", supabaseKey)
-                    .header("Authorization", "Bearer $accessToken")
-                    .build()
-                client.newCall(getInvRequest).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val body = response.body?.string()
-                        if (!body.isNullOrEmpty()) {
-                            val arr = JSONArray(body)
-                            val downloadedList = mutableListOf<com.example.cattasticpos.data.local.entity.InventoryEntity>()
-                            val downloadedIds = mutableSetOf<String>()
-                            for (i in 0 until arr.length()) {
-                                val obj = arr.getJSONObject(i)
-                                val id = obj.getString("id")
-                                val itemName = obj.getString("item_name")
-                                val unit = obj.getString("unit")
-                                val currentStock = obj.getDouble("current_stock")
-                                val reorderThreshold = obj.getDouble("reorder_threshold")
-                                downloadedList.add(com.example.cattasticpos.data.local.entity.InventoryEntity(id, itemName, unit, currentStock, reorderThreshold))
-                                downloadedIds.add(id)
-                            }
-                            if (downloadedList.isNotEmpty()) {
-                                val localById = database.inventoryDao().getAllInventory().first().associateBy { it.id }
-                                val changed = downloadedList.filter { localById[it.id] != it }
-                                if (changed.isNotEmpty()) {
-                                    database.inventoryDao().insertInventoryItems(changed)
-                                }
-                                val toDelete = if (inventoryUploaded) {
-                                    localById.keys.filter { it !in downloadedIds }
-                                } else {
-                                    emptyList()
-                                }
-                                if (toDelete.isNotEmpty()) {
-                                    database.inventoryDao().deleteInventoryItemsByIds(toDelete)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // D. Download & Sync Recipe Mappings
-                val getRecRequest = Request.Builder()
-                    .url("$supabaseUrl/rest/v1/recipe_mappings")
-                    .get()
-                    .header("apikey", supabaseKey)
-                    .header("Authorization", "Bearer $accessToken")
-                    .build()
-                client.newCall(getRecRequest).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val body = response.body?.string()
-                        if (!body.isNullOrEmpty()) {
-                            val arr = JSONArray(body)
-                            val downloadedList = mutableListOf<com.example.cattasticpos.data.local.entity.RecipeMappingEntity>()
-                            val downloadedIds = mutableSetOf<String>()
-                            for (i in 0 until arr.length()) {
-                                val obj = arr.getJSONObject(i)
-                                val id = obj.getString("id")
-                                val menuItemId = obj.getString("menu_item_id")
-                                val sizeVariantName = if (obj.isNull("size_variant_name")) null else obj.getString("size_variant_name")
-                                val inventoryItemId = obj.getString("inventory_item_id")
-                                val deductionQuantity = obj.getDouble("deduction_quantity")
-                                downloadedList.add(com.example.cattasticpos.data.local.entity.RecipeMappingEntity(id, menuItemId, sizeVariantName, inventoryItemId, deductionQuantity))
-                                downloadedIds.add(id)
-                            }
-                            if (downloadedList.isNotEmpty()) {
-                                val localById = database.recipeDao().getAllMappingsOnce().associateBy { it.id }
-                                val changed = downloadedList.filter { localById[it.id] != it }
-                                if (changed.isNotEmpty()) {
-                                    database.recipeDao().insertMappings(changed)
-                                }
-                                val toDelete = if (recipesUploaded) {
-                                    localById.keys.filter { it !in downloadedIds }
-                                } else {
-                                    emptyList()
-                                }
-                                if (toDelete.isNotEmpty()) {
-                                    database.recipeDao().deleteMappingsByIds(toDelete)
-                                }
-                            }
-                        }
-                    }
+                // C. Send explicit stock/menu/recipe commands, then pull the shared rows.
+                try {
+                    shared.sync(push = true)
+                } catch (error: java.io.IOException) {
+                    Log.w(TAG, "Shared catalog sync could not reach the server", error)
+                } catch (error: org.json.JSONException) {
+                    Log.w(TAG, "Unexpected shared catalog response", error)
                 }
 
                 // E. Download & Sync Expenses. Expenses are permanent records that

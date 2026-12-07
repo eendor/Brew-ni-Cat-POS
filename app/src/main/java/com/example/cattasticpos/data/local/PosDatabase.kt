@@ -21,6 +21,8 @@ import com.example.cattasticpos.data.local.entity.AppConfigEntity
 import com.example.cattasticpos.data.local.dao.AppConfigDao
 import com.example.cattasticpos.data.local.dao.VoidDao
 import com.example.cattasticpos.data.local.entity.VoidRecordEntity
+import com.example.cattasticpos.data.local.dao.StockOperationDao
+import com.example.cattasticpos.data.local.entity.StockOperationEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,9 +37,10 @@ import kotlinx.coroutines.launch
         InventoryEntity::class,
         RecipeMappingEntity::class,
         AppConfigEntity::class,
-        VoidRecordEntity::class
+        VoidRecordEntity::class,
+        StockOperationEntity::class
     ],
-    version = 22,
+    version = 23,
     exportSchema = false
 )
 abstract class PosDatabase : RoomDatabase() {
@@ -47,6 +50,7 @@ abstract class PosDatabase : RoomDatabase() {
     abstract fun inventoryDao(): InventoryDao
     abstract fun recipeDao(): RecipeDao
     abstract fun appConfigDao(): AppConfigDao
+    abstract fun stockOperationDao(): StockOperationDao
     abstract fun voidDao(): VoidDao
 
     companion object {
@@ -94,11 +98,29 @@ abstract class PosDatabase : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
-                    MIGRATION_21_22
+                    MIGRATION_21_22,
+                    MIGRATION_22_23
                 )
                 .addCallback(PosDatabaseCallback(appContext, scope))
                 .addCallback(MigrationSuccessCallback(appContext))
                 .build()
+        }
+
+        val MIGRATION_22_23 = object : androidx.room.migration.Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS stock_operations (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        operationId TEXT NOT NULL,
+                        itemId TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        expected REAL,
+                        payload TEXT,
+                        problem TEXT
+                    )"""
+                )
+            }
         }
 
         val MIGRATION_6_10 = object : androidx.room.migration.Migration(6, 10) {
